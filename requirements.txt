@@ -10,3 +10,4 @@ ddddocr==1.6.1
 numpy==2.5.4
 Pillow==13.0.0
 pypdf==5.1.0
+libsql==0.1.11
