@@ -2,7 +2,7 @@
 """
 TestStateStore
 ==============
-Local SQLite database that tracks every user the automation has registered
+Local Turso (libSQL) database that tracks every user the automation has registered
 (across all three roles), their credentials, and the per-part status of every
 Form-I application.
 
@@ -126,20 +126,36 @@ is filed or decided; ``utils.renewal_sync`` records every one the console lists:
     store.get_latest_renewal("sidhujivin")              # RenewalRecord(number=6, status="rejected", …)
     store.get_agency_users_with_renewal("pending")      # agencies whose newest renewal is pending
 
+Storage
+-------
+A local Turso (libSQL) database file, ``state/mppa_state.db``, opened in-process
+through Turso's ``libsql`` Python SDK — no server to run. It is kept in WAL mode,
+the mode Turso's ``tursodb`` shell switches a file to, so the shell and the tests
+read it the same way::
+
+    tursodb state/mppa_state.db "SELECT username, agency_status FROM users"
+
+``state/test_state.db`` is the SQLite store this replaced (Dec 2026); it is no
+longer read. ``python -m utils.migrate_state_db`` copies its rows into the Turso DB.
+
 The DB persists between test runs by design — it mirrors users actually
-registered in the dev environment.  Delete ``state/test_state.db`` only if you
+registered in the dev environment.  Delete ``state/mppa_state.db`` only if you
 also reset the dev environment.
 """
 
 from __future__ import annotations
 
 import json
-import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-DEFAULT_DB_PATH = Path(__file__).parent.parent / "state" / "test_state.db"
+import libsql
+
+STATE_DIR = Path(__file__).parent.parent / "state"
+DEFAULT_DB_PATH = STATE_DIR / "mppa_state.db"
+# The SQLite store used before the move to Turso — read only by utils.migrate_state_db.
+LEGACY_DB_PATH = STATE_DIR / "test_state.db"
 
 # Form-I wizard steps after account creation, in the order the portal unlocks them.
 FORM_STEPS = ("part_a", "part_b", "part_c", "part_f", "enclosures", "premises", "declaration", "payment")
@@ -181,6 +197,74 @@ RENEWAL_FACTS = ("filed_on", "payment_ref", "changes_made", "cases_pending", "de
 # Frozen: the numbering predates the "premises" step.
 _LEGACY_STEP_NAMES = {str(i): name for i, name in enumerate(
     ("part_a", "part_b", "part_c", "part_f", "enclosures", "declaration", "payment"), start=1)}
+
+
+class _Row(tuple):
+    """A result row readable by column name (``row["username"]``) or position, like ``sqlite3.Row`` —
+    libsql returns plain tuples."""
+
+    def __new__(cls, values, index: dict[str, int]):
+        row = super().__new__(cls, values)
+        row._index = index
+        return row
+
+    def __getitem__(self, key):
+        return super().__getitem__(self._index[key] if isinstance(key, str) else key)
+
+    def keys(self) -> list[str]:
+        return list(self._index)
+
+
+class _Cursor:
+    """Wraps a libsql cursor so fetched rows are ``_Row``s."""
+
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def _index(self) -> dict[str, int]:
+        return {col[0]: i for i, col in enumerate(self._cursor.description or ())}
+
+    def fetchone(self) -> Optional[_Row]:
+        row = self._cursor.fetchone()
+        return None if row is None else _Row(row, self._index())
+
+    def fetchall(self) -> list[_Row]:
+        index = self._index()
+        return [_Row(row, index) for row in self._cursor.fetchall()]
+
+    @property
+    def rowcount(self) -> int:
+        return self._cursor.rowcount
+
+    @property
+    def lastrowid(self) -> Optional[int]:
+        return self._cursor.lastrowid
+
+
+class _Connection:
+    """A libsql connection used as ``with store._connect() as conn:`` — commits on success, rolls back on
+    error (as ``sqlite3`` does) and then closes, so no file handle outlives the block."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, sql: str, params=()) -> _Cursor:
+        return _Cursor(self._conn.execute(sql, tuple(params)))
+
+    def executescript(self, script: str) -> None:
+        self._conn.executescript(script)
+
+    def __enter__(self) -> "_Connection":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            if exc_type is None:
+                self._conn.commit()
+            else:
+                self._conn.rollback()
+        finally:
+            self._conn.close()
 
 
 @dataclass(frozen=True)
@@ -243,11 +327,10 @@ class TestStateStore:
 
     # ── Internal ──────────────────────────────────────────────────────────────
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
+    def _connect(self) -> _Connection:
+        conn = libsql.connect(str(self.db_path))
         conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+        return _Connection(conn)
 
     def _ensure_schema(self) -> None:
         """
@@ -292,6 +375,9 @@ class TestStateStore:
         EXPECTED_FORM_COLS = {"user_id", "step", "status", "updated_at"}
 
         with self._connect() as conn:
+            # Persistent; tursodb would switch the file to WAL on first open anyway.
+            conn.execute("PRAGMA journal_mode = WAL")
+
             # ── Detect and fix stale form_applications table ──────────────────
             existing_tables = {
                 row[0] for row in
@@ -428,7 +514,7 @@ class TestStateStore:
                 )
                 conn.execute("DROP TABLE form_applications_old")
 
-    def _row_to_record(self, row: sqlite3.Row, conn: sqlite3.Connection) -> UserRecord:
+    def _row_to_record(self, row: _Row, conn: _Connection) -> UserRecord:
         steps_rows = conn.execute(
             "SELECT step, status, data FROM form_applications WHERE user_id = ?", (row["id"],)
         ).fetchall()
@@ -651,7 +737,7 @@ class TestStateStore:
     _RENEWAL_SELECT = "SELECT r.*, u.username FROM renewal_applications r LEFT JOIN users u ON u.id = r.user_id"
 
     @staticmethod
-    def _row_to_renewal(row: sqlite3.Row) -> RenewalRecord:
+    def _row_to_renewal(row: _Row) -> RenewalRecord:
         return RenewalRecord(**{k: row[k] for k in RenewalRecord.__dataclass_fields__})
 
     def get_renewals(self, username: Optional[str] = None, status: Optional[str] = None) -> list[RenewalRecord]:

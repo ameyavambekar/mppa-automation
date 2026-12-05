@@ -11,7 +11,7 @@ from test_data.admin_login_factory import AdminLoginData, AdminLoginFactory
 from utils.state_store import TestStateStore, UserRecord
 
 
-# ── Default dev sub-admin (seeded in state/test_state.db) ──────────────────────
+# ── Default dev sub-admin (seeded in state/mppa_state.db) ──────────────────────
 # Dedicated sub-admin account used by TC-179 (lockout) and TC-181 (killed
 # session). Overridable via ADMIN_SUB_USERNAME / ADMIN_SUB_PASSWORD env vars.
 DEFAULT_SUB_ADMIN_USERNAME = "Test"
