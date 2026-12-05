@@ -1,4 +1,5 @@
 import re
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -8,6 +9,18 @@ from utils.state_store import TestStateStore
 
 NO_SUBMITTED_AGENCY = ("No agency with a submitted (paid) application lands on Home — run TC-513 "
                        "(tests/test_preview.py), which pays for one.")
+
+# Dev deletes a registration that is not paid within 7 days of registering (the login page says so).
+# The hour of margin keeps an agency from expiring mid-test.
+UNPAID_REGISTRATION_LIFETIME = timedelta(days=7) - timedelta(hours=1)
+
+
+def _registered_within_lifetime(user) -> bool:
+    """True when ``user`` was registered recently enough that dev has not yet deleted it as unpaid."""
+    if not user.created_at:
+        return False
+    created = datetime.strptime(user.created_at, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - created < UNPAID_REGISTRATION_LIFETIME
 
 
 def _login(page, user) -> None:
@@ -163,14 +176,17 @@ def home_without_unread_notifications(page):
 @pytest.fixture
 def unpaid_agency(page):
     """Yields (page, user) on the Agency Login page for an agency whose Declaration step is complete
-    but which has not paid. Only logs in, so the agency is not used up."""
+    but which has not paid. Only logs in, so the agency is not used up.
+
+    Picks only agencies registered less than 7 days ago (newest first): dev deletes older unpaid
+    registrations, but the state store still lists them."""
     store = TestStateStore()
     steps = ["part_a", "part_b", "part_c", "part_f", "enclosures", "premises", "declaration"]
     users = [u for u in store.get_agency_users_with_steps(steps)
-             if u.steps.get("payment") not in ("in_progress", "completed")]
+             if u.steps.get("payment") not in ("in_progress", "completed") and _registered_within_lifetime(u)]
     if not users:
-        pytest.skip("No unpaid agency with the Declaration step complete — run the Preview tests, "
-                    "whose fixture builds one.")
+        pytest.skip("No unpaid agency registered in the last 7 days with the Declaration step complete — "
+                    "run the Preview tests, whose fixture builds one.")
     page.context.clear_cookies()
     LoginPage(page).open()
-    yield page, users[0]
+    yield page, users[-1]
