@@ -296,6 +296,7 @@ class UserRecord:
     # {"state": <MapState key>, "view_id": …, "appeal_id": …, …} while parked for the Compliance & Appeals
     # Map tests; empty otherwise. Survives status writes and the console sync.
     map_state: dict = field(default_factory=dict)
+    created_at: Optional[str] = None    # "YYYY-MM-DD HH:MM:SS", UTC (SQLite CURRENT_TIMESTAMP)
 
 
 @dataclass(frozen=True)
@@ -540,6 +541,7 @@ class TestStateStore:
             agency_status=row["agency_status"],
             status_data=json.loads(row["status_data"]) if row["status_data"] else {},
             map_state=json.loads(row["map_state"]) if row["map_state"] else {},
+            created_at=row["created_at"],
         )
 
     # ── Writers ───────────────────────────────────────────────────────────────
