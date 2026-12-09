@@ -64,12 +64,20 @@ def part_a_page(page) -> PartAPage:
 
 # ── Navigation fixtures ───────────────────────────────────────────────────────
 
+def _wizard_user(page, listed_district_only: bool = False):
+    """An agency user still filling Form-I (Part A may be saved), registered recently enough that dev has not
+    deleted it. A submitted agency won't do: its login lands on Home, not the wizard, and Part A no longer
+    opens for editing (09-Dec-2026: the store's first agency, tarini10, is at Second Appeal). When the store
+    has none left, a new agency is registered (always in a listed district)."""
+    store = TestStateStore()
+    user = store.get_agency_user_in_wizard(listed_district_only=listed_district_only)
+    return user or AgencyBuilder(page, store).build("registered")
+
+
 @pytest.fixture
 def logged_in_part_a_page(page):
-    """Yields (page, user) for any stored agency user, logged in and on Step 1."""
-    user = TestStateStore().get_any_agency_user()
-    if user is None:
-        pytest.skip("No agency user in state store — run pre-registration tests first.")
+    """Yields (page, user) for an agency user still filling Form-I, logged in and on Step 1 in edit mode."""
+    user = _wizard_user(page)
     _login_and_navigate_to_step1(page, user)
     yield page, user
 
@@ -91,10 +99,7 @@ def logged_in_part_a_mh_page(page):
     Maharashtra districts (not "Other"), so Part A has a head office Taluka list.
     Pass the data through ``PartAFactory.for_user(data, user)`` so its taluka belongs
     to that district. Part A may already be saved."""
-    user = TestStateStore().get_any_agency_user(listed_district_only=True)
-    if user is None:
-        pytest.skip("No agency user registered in a listed Maharashtra district in state store — "
-                    "run pre-registration tests first.")
+    user = _wizard_user(page, listed_district_only=True)
     _login_and_navigate_to_step1(page, user)
     yield page, user
 
