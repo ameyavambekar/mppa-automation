@@ -176,7 +176,12 @@ def second_browser(playwright_instance, request):
 def page(browser_context, request):
     """Fresh page for each test function. If the test fails, this page is screenshotted, along with any tab or
     pop-up opened beside it during the test (utils.failure_pages). That holds even when the page is reached
-    through request.getfixturevalue."""
+    through request.getfixturevalue.
+
+    Clears the shared context's cookies first, so every test starts logged out: a session an earlier test
+    left open (its teardown never ran, or a login went through by mistake) makes login.php show the home
+    page or dashboard instead of the form. On 08-Dec-2026 that stalled ~160 later tests on the login field."""
+    browser_context.clear_cookies()
     page = browser_context.new_page()
     failure_pages.register(request.node, page)
 

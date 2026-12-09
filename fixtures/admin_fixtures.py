@@ -72,7 +72,14 @@ def _agency_user_or_skip() -> UserRecord:
 
 @pytest.fixture
 def admin_login_page(page) -> AdminLoginPage:
-    return AdminLoginPage(page)
+    """The Admin Login page object. Logs out on teardown: tests using it often log in themselves (or are
+    let in by mistake, as TC-176 was on 08-Dec-2026), and the browser context is shared across the run,
+    so a session left open would show the next test's login.php as the dashboard."""
+    yield AdminLoginPage(page)
+    try:
+        page.goto(ADMIN_LOGOUT_URL, wait_until="domcontentloaded")
+    except Exception:
+        pass
 
 
 @pytest.fixture
@@ -97,7 +104,7 @@ def logged_in_admin_dashboard_page(page) -> AdminDashboardPage:
     """
     admin = _super_admin_or_skip()
     login = AdminLoginPage(page)
-    login.open()
+    login.open_logged_out()
     login.login(admin.username, admin.password)
     dashboard = AdminDashboardPage(page)
     dashboard.role_badge.wait_for()

@@ -2,7 +2,7 @@ import allure
 
 from pages.base_page import BasePage
 from utils.captcha_solver import solve_admin_captcha_image
-from config import ADMIN_BASE
+from config import ADMIN_BASE, ADMIN_LOGOUT_URL
 
 ADMIN_LOGIN_URL = f"{ADMIN_BASE}/auth/login.php"
 
@@ -132,6 +132,13 @@ class AdminLoginPage(BasePage):
     @allure.step("Open the Admin Login page")
     def open(self):
         self.navigate(ADMIN_LOGIN_URL)
+
+    @allure.step("End any admin session, then open the Admin Login page")
+    def open_logged_out(self):
+        """For logins: the browser context is shared across the run, and login.php shows the dashboard
+        to an admin who is still logged in, so a session an earlier test left open would hide the form."""
+        self.page.goto(ADMIN_LOGOUT_URL, wait_until="domcontentloaded")
+        self.open()
 
     @allure.step("Fill admin username: {username}")
     def fill_username(self, username: str):

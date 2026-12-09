@@ -39,7 +39,7 @@ def _admin_login(page, username: str, password: str) -> None:
     login.php moves there by script 0.7 s after "Login Successful!", which would otherwise abort the
     caller's next ``goto`` (net::ERR_ABORTED)."""
     login = AdminLoginPage(page)
-    login.open()
+    login.open_logged_out()
     error = login.login_past_captcha(username, password)
     if error:
         pytest.fail(f"Admin login as {username} failed: {error}")

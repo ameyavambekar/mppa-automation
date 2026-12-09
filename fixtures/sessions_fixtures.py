@@ -65,7 +65,7 @@ def logged_in_admin_sessions_page(page) -> AdminSessionsPage:
     """
     admin = _super_admin_or_skip()
     login = AdminLoginPage(page)
-    login.open()
+    login.open_logged_out()
     error = login.login_past_captcha(admin.username, admin.password)
     if error:
         pytest.fail(f"Admin login as {admin.username} failed: {error}")
