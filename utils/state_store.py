@@ -786,6 +786,9 @@ class TestStateStore:
     _LISTED_DISTRICT_SQL = "AND u.district IS NOT NULL AND u.district NOT IN ('', 'Other')"
     # Accounts the portal no longer has are never handed to a test.
     _LIVE_SQL = "AND (agency_status IS NULL OR agency_status != 'deleted')"
+    # Dev deletes a registration that is not paid within 7 days of registering; the hour of margin keeps an
+    # agency from expiring mid-test. created_at is UTC (CURRENT_TIMESTAMP), as is datetime('now').
+    _UNPAID_NOT_EXPIRED_SQL = "AND u.created_at > datetime('now', '-7 days', '+1 hour')"
 
     def get_any_agency_user(
         self, district: Optional[str] = None, listed_district_only: bool = False
@@ -971,12 +974,14 @@ class TestStateStore:
     ) -> Optional[UserRecord]:
         """Returns an agency user who has not started the Form-I wizard at all —
         registered in ``district`` when one is given. ``listed_district_only``
-        excludes users registered with "Other" (see ``get_any_agency_user``)."""
+        excludes users registered with "Other" (see ``get_any_agency_user``).
+        Such a user has not paid, so only one registered in the last 7 days is
+        returned: dev has deleted older ones."""
         with self._connect() as conn:
             row = conn.execute(
                 f"""
                 SELECT * FROM users u
-                WHERE u.role = 'agency' {self._LIVE_SQL}
+                WHERE u.role = 'agency' {self._LIVE_SQL} {self._UNPAID_NOT_EXPIRED_SQL}
                   AND (? IS NULL OR u.district = ?)
                   {self._LISTED_DISTRICT_SQL if listed_district_only else ''}
                   AND NOT EXISTS (
@@ -985,5 +990,29 @@ class TestStateStore:
                 LIMIT 1
                 """,
                 (district, district),
+            ).fetchone()
+            return self._row_to_record(row, conn) if row else None
+
+    def get_agency_user_in_wizard(self, listed_district_only: bool = False) -> Optional[UserRecord]:
+        """Returns the newest agency user still filling Form-I — it may have saved
+        steps, but has not submitted (no Application ID, payment not started) — and
+        registered in the last 7 days, so dev has not deleted it as unpaid. Logging
+        in takes it into the wizard; a submitted agency lands on its Home page.
+        ``listed_district_only`` as in ``get_any_agency_user``."""
+        with self._connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT * FROM users u
+                WHERE u.role = 'agency' {self._LIVE_SQL} {self._UNPAID_NOT_EXPIRED_SQL}
+                  {self._LISTED_DISTRICT_SQL if listed_district_only else ''}
+                  AND (u.application_id IS NULL OR u.application_id = '')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM form_applications fa
+                      WHERE fa.user_id = u.id AND fa.step = 'payment'
+                        AND fa.status IN ('in_progress', 'completed')
+                  )
+                ORDER BY u.created_at DESC, u.id DESC
+                LIMIT 1
+                """,
             ).fetchone()
             return self._row_to_record(row, conn) if row else None
