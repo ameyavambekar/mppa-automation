@@ -1,0 +1,8 @@
+{
+  "name": "mppa-automation-reports",
+  "private": true,
+  "description": "Allure 3 report CLI for run_tests.cmd (Node-based, no Java). Install with: npm ci",
+  "devDependencies": {
+    "allure": "3.33.0"
+  }
+}
