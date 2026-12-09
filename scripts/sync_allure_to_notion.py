@@ -9,7 +9,7 @@ Usage:
     python scripts/sync_allure_to_notion.py
     python scripts/sync_allure_to_notion.py --dry-run     # print without updating
     python scripts/sync_allure_to_notion.py --results-dir path/to/allure-results
-    python scripts/sync_allure_to_notion.py --history-dir path/to/allure-html/history
+    python scripts/sync_allure_to_notion.py --history-file path/to/allure-history.jsonl
 
 Requirements:
     pip install requests python-dotenv
@@ -55,7 +55,7 @@ _SCRIPT_DIR   = Path(__file__).parent
 _PROJECT_ROOT = _SCRIPT_DIR.parent                         # mppa-automation/
 
 DEFAULT_RESULTS_DIR = _PROJECT_ROOT / "reports" / "allure-results"
-DEFAULT_HISTORY_DIR = _PROJECT_ROOT / "reports" / "allure-html" / "history"
+DEFAULT_HISTORY_FILE = _PROJECT_ROOT / "reports" / "allure-history.jsonl"  # allurerc.mjs historyPath
 
 # ─── Module Coverage Notion page IDs ─────────────────────────────────────────
 # One row per Jira story in the Module Coverage database, keyed by story key.
@@ -107,28 +107,29 @@ MODULE_PAGE_IDS: dict[str, tuple[str, str]] = {
 # The package is used rather than the 'suite' label because test_appeals_map
 # exists in both tests/ and tests/admin/.
 PACKAGE_TO_MODULE: dict[str, str] = {
-    "tests.test_pre_registration":              "KAN-6",
-    "tests.test_login":                         "KAN-7",
-    "tests.test_partA":                         "KAN-8",
-    "tests.test_partB":                         "KAN-19",
-    "tests.test_partC":                         "KAN-20",
-    "tests.test_partF":                         "KAN-21",
-    "tests.test_enclosures":                    "KAN-9",
-    "tests.test_premises":                      "KAN-38",
-    "tests.test_declaration":                   "KAN-10",
-    "tests.test_preview":                       "KAN-39",
-    "tests.test_agency_home":                   "KAN-40",
-    "tests.test_notice_board":                  "KAN-41",
-    "tests.test_contact":                       "KAN-42",
-    "tests.test_forgot_password":               "KAN-43",
-    "tests.test_renewal":                       "KAN-37",
-    "tests.test_first_appeal":                  "KAN-49",
-    "tests.test_second_appeal":                 "KAN-49",
-    "tests.test_appeals_map":                   "KAN-49",
+    "tests.agency.test_pre_registration":              "KAN-6",
+    "tests.agency.test_login":                         "KAN-7",
+    "tests.agency.test_partA":                         "KAN-8",
+    "tests.agency.test_partB":                         "KAN-19",
+    "tests.agency.test_partC":                         "KAN-20",
+    "tests.agency.test_partF":                         "KAN-21",
+    "tests.agency.test_enclosures":                    "KAN-9",
+    "tests.agency.test_premises":                      "KAN-38",
+    "tests.agency.test_declaration":                   "KAN-10",
+    "tests.agency.test_preview":                       "KAN-39",
+    "tests.agency.test_agency_home":                   "KAN-40",
+    "tests.agency.test_notice_board":                  "KAN-41",
+    "tests.agency.test_contact":                       "KAN-42",
+    "tests.agency.test_forgot_password":               "KAN-43",
+    "tests.agency.test_renewal":                       "KAN-37",
+    "tests.agency.test_first_appeal":                  "KAN-49",
+    "tests.agency.test_second_appeal":                 "KAN-49",
+    "tests.agency.test_appeals_map":                   "KAN-49",
     "tests.admin.test_admin_login":             "KAN-23",
     "tests.admin.test_admin_users":             "KAN-34",
     "tests.admin.test_agencies":                "KAN-25",
     "tests.admin.test_first_appeal_management": "KAN-29",
+    "tests.admin.test_certificates":            "KAN-28",
     "tests.admin.test_licenses":                "KAN-33",
     "tests.admin.test_notices":                 "KAN-31",
     "tests.admin.test_sessions":                "KAN-32",
@@ -194,36 +195,42 @@ def load_result_files(results_dir: Path) -> list[dict]:
     return results
 
 
-def load_history(history_dir: Path) -> dict[str, dict]:
+def load_history(history_file: Path) -> list[dict]:
     """
-    Load allure-html/history/history.json.
+    Load the Allure 3 history file (allurerc.mjs ``historyPath``): JSON Lines, one
+    line per report generated, each with a ``testResults`` map of that run's tests.
+    Returns an empty list if the file doesn't exist.
+    """
+    if not history_file.exists():
+        print(f"[INFO] No history at {history_file} — flakiness will be 0.", file=sys.stderr)
+        return []
+    runs = []
+    with open(history_file, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                runs.append(json.loads(line))
+    return runs
 
-    Returns a dict keyed by historyId.  Each value is the full history entry
-    with a 'statistic' and an 'items' list (one entry per historical run).
-    Returns an empty dict if the file doesn't exist.
-    """
-    path = history_dir / "history.json"
-    if not path.exists():
-        print(f"[INFO] history.json not found at {path} — flakiness will be 0.", file=sys.stderr)
-        return {}
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
 
-
-def detect_flaky_ids(history: dict[str, dict]) -> set[str]:
+def detect_flaky_ids(history: list[dict]) -> set[str]:
     """
-    A test is considered flaky if across all recorded runs it has appeared
-    with at least two different statuses where one was 'passed'.
-    Requires history to contain data from ≥ 2 runs.
+    A test (by fullName) is considered flaky if across the recorded runs it has
+    appeared with at least two different statuses where one was 'passed', or
+    Allure marked it flaky. Needs ≥ 2 runs of the test.
     """
+    statuses: dict[str, set[str]] = defaultdict(set)
+    runs_seen: dict[str, int] = defaultdict(int)
     flaky = set()
-    for hist_id, data in history.items():
-        items = data.get("items", [])
-        if len(items) < 2:
-            continue  # insufficient history
-        statuses = {item.get("status") for item in items}
-        if len(statuses) > 1 and "passed" in statuses:
-            flaky.add(hist_id)
+    for run in history:
+        for result in run.get("testResults", {}).values():
+            key = result.get("fullName") or result.get("name", "")
+            statuses[key].add(result.get("status"))
+            runs_seen[key] += 1
+            if result.get("flaky"):
+                flaky.add(key)
+    for key, seen in statuses.items():
+        if runs_seen[key] >= 2 and len(seen) > 1 and "passed" in seen:
+            flaky.add(key)
     return flaky
 
 
@@ -263,14 +270,14 @@ def aggregate(
         status   = r.get("status", "unknown")
         start_ms = r.get("start", 0)
         stop_ms  = r.get("stop", 0)
-        hist_id  = r.get("historyId", "")
+        test_key = r.get("fullName") or r.get("name", "")
 
         for key in keys:
             m = modules[key]
             m[status] = m.get(status, 0) + 1
             if stop_ms > start_ms:
                 m["durations"].append(stop_ms - start_ms)
-            if hist_id in flaky_ids:
+            if test_key in flaky_ids:
                 m["flaky"] += 1
 
     for package, count in sorted(unmapped.items()):
@@ -382,8 +389,8 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Sync Allure results → Notion Module Coverage")
     p.add_argument("--results-dir", type=Path, default=DEFAULT_RESULTS_DIR,
                    help="Path to allure-results/ directory")
-    p.add_argument("--history-dir", type=Path, default=DEFAULT_HISTORY_DIR,
-                   help="Path to allure-html/history/ directory")
+    p.add_argument("--history-file", type=Path, default=DEFAULT_HISTORY_FILE,
+                   help="Path to the Allure 3 history file (JSON Lines)")
     p.add_argument("--dry-run", action="store_true",
                    help="Print aggregated metrics without calling the Notion API")
     # Local date: a UTC date would be the previous day for runs before 05:30 IST.
@@ -411,14 +418,14 @@ def main() -> None:
         sys.exit(1)
 
     print(f"[INFO] Results dir : {args.results_dir}")
-    print(f"[INFO] History dir : {args.history_dir}")
+    print(f"[INFO] History     : {args.history_file}")
     print(f"[INFO] Run date    : {args.run_date}")
     print(f"[INFO] Mode        : {'DRY RUN' if args.dry_run else 'LIVE UPDATE'}")
 
     result_files = load_result_files(args.results_dir)
     print(f"[INFO] Loaded {len(result_files)} result file(s).")
 
-    history   = load_history(args.history_dir)
+    history   = load_history(args.history_file)
     flaky_ids = detect_flaky_ids(history)
     print(f"[INFO] Flaky test IDs detected: {len(flaky_ids)}")
 

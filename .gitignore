@@ -24,6 +24,9 @@ env/
 #claude
 .claude/
 
+# Allure 3 CLI (npm ci; pinned in package.json)
+node_modules/
+
 # Playwright
 reports/
 test-results/
